@@ -96,7 +96,15 @@ namespace V12.Core.UI.Paper
                             PixelWidth = width,
                             PixelHeight = height,
                             Renderer = renderer,
-                            Paper = new ProwlPaperRenderer(renderer, width, height, 1f),
+                            Paper = new ProwlPaperRenderer(
+                                renderer,
+                                width,
+                                height,
+                                1f,
+                                ProwlPaperRenderer.DefaultWorldCanvasFontAtlasSettings())
+                            {
+                                IsWorldCanvasSurface = true,
+                            },
                         };
                         _surfaces[root.Id] = surface;
                     }

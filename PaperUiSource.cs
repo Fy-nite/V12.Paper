@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using V12.Core.Input;
+using V12.Core.Diagnostics;
 using V12.Core.Rendering;
 using V12.Core.UI.Paper;
 
@@ -16,6 +17,7 @@ public sealed class PaperUiSource : IUiSource, IDisposable
 {
     private readonly PaperWorldCanvasSystem _canvases;
     private readonly Dictionary<long, PaperSurfaceInput> _input = new();
+    private readonly Dictionary<long, (float X, float Y, bool Down)> _pointerState = new();
     private readonly Dictionary<long, PaperFrame> _frames = new();
     private bool _disposed;
 
@@ -39,6 +41,8 @@ public sealed class PaperUiSource : IUiSource, IDisposable
 
     public void PrepareWorldCanvases(UIFrame frame)
     {
+        using var _zone = V12Profiler.BeginZone("Paper.PrepareWorldCanvases", V12Profiler.Colors.Runtime);
+
         ThrowIfDisposed();
         _canvases.EnsureSurfaces(frame);
 
@@ -52,12 +56,20 @@ public sealed class PaperUiSource : IUiSource, IDisposable
                 (stale ??= new List<long>()).Add(id);
             }
             if (stale != null)
-                foreach (var id in stale) _input.Remove(id);
+            {
+                foreach (var id in stale)
+                {
+                    _input.Remove(id);
+                    _pointerState.Remove(id);
+                }
+            }
         }
     }
 
     public void StepWorldCanvases()
     {
+        using var _zone = V12Profiler.BeginZone("Paper.StepWorldCanvases", V12Profiler.Colors.Runtime);
+
         ThrowIfDisposed();
         _canvases.Step();
 
@@ -74,7 +86,16 @@ public sealed class PaperUiSource : IUiSource, IDisposable
         if (_disposed || !_canvases.Surfaces.TryGetValue(canvasId, out var surface))
             return false;
 
+        // The engine feeds every surface every frame (off-canvas for the ones
+        // not under the pointer). Only a real pointer change needs another UI
+        // step; an unchanged hover must not invalidate the whole UI.
+        if (_pointerState.TryGetValue(canvasId, out var last)
+            && last.X == x && last.Y == y && last.Down == down)
+            return true;
+
+        _pointerState[canvasId] = (x, y, down);
         surface.FeedPointer(x, y, down);
+        V12.Core.GameRoot.Instance?.MarkUiDirty();
         return true;
     }
 
@@ -86,7 +107,10 @@ public sealed class PaperUiSource : IUiSource, IDisposable
         if (!_input.TryGetValue(canvasId, out var bridge))
             _input[canvasId] = bridge = new PaperSurfaceInput(surface.Paper.PaperInstance);
 
-        return bridge.Feed(evt);
+        bool handled = bridge.Feed(evt);
+        if (handled)
+            V12.Core.GameRoot.Instance?.MarkUiDirty();
+        return handled;
     }
 
     public bool ContainsCanvas(long canvasId) =>

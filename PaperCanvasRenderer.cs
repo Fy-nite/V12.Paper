@@ -52,6 +52,22 @@ namespace V12.Core.UI.Paper
         public virtual long GetTextureVersion(object? texture) =>
             texture is PaperTexture t ? t.Version : 0;
 
+        /// <summary>
+        /// Wrap CPU texture data as a Paper texture. Used by UI images/icons so
+        /// the engine draw builder can upload them through the normal UI path.
+        /// </summary>
+        public static PaperTexture CreateTexture(TextureData data)
+        {
+            var texture = new PaperTexture(data.Width, data.Height);
+            if (data.Subresources.Length > 0)
+            {
+                var pixels = data.Subresources.Span[0].Bytes.ToArray();
+                if (pixels.Length >= texture.Width * texture.Height * 4)
+                    texture.SetData(new IntRect(0, 0, texture.Width, texture.Height), pixels);
+            }
+            return texture;
+        }
+
         public virtual void Dispose() { }
 
         public virtual void RenderCalls(Canvas canvas, IReadOnlyList<DrawCall> drawCalls)
@@ -143,12 +159,15 @@ namespace V12.Core.UI.Paper
                         Brush = new UiBrush
                         {
                             Type = (int)dc.Brush.Type,
+                            // Quill stores brush colours as Color32 (0-255 per channel);
+                            // the engine shader expects normalised floats. Copying the
+                            // raw bytes made every gradient paint clamp to white.
                             Color1 = new System.Numerics.Vector4(
-                                dc.Brush.Color1.R, dc.Brush.Color1.G,
-                                dc.Brush.Color1.B, dc.Brush.Color1.A),
+                                dc.Brush.Color1.R / 255f, dc.Brush.Color1.G / 255f,
+                                dc.Brush.Color1.B / 255f, dc.Brush.Color1.A / 255f),
                             Color2 = new System.Numerics.Vector4(
-                                dc.Brush.Color2.R, dc.Brush.Color2.G,
-                                dc.Brush.Color2.B, dc.Brush.Color2.A),
+                                dc.Brush.Color2.R / 255f, dc.Brush.Color2.G / 255f,
+                                dc.Brush.Color2.B / 255f, dc.Brush.Color2.A / 255f),
                             Point1 = new System.Numerics.Vector2(dc.Brush.Point1.X, dc.Brush.Point1.Y),
                             Point2 = new System.Numerics.Vector2(dc.Brush.Point2.X, dc.Brush.Point2.Y),
                             CornerRadii = dc.Brush.CornerRadii,
@@ -183,6 +202,7 @@ namespace V12.Core.UI.Paper
             }
             catch (Exception ex)
             {
+                Console.WriteLine($"[PaperCanvasRenderer] RenderCalls failed: {ex}");
                 V12.Core.GameRoot.Log?.Warning(ex, "[PaperCanvasRenderer] RenderCalls capture failed");
             }
         }

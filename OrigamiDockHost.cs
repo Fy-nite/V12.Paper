@@ -23,6 +23,7 @@ namespace V12.Core.UI.Paper
         private readonly ProwlPaperRenderer _renderer;
         private readonly long _elementId;
         private string _signature = "";
+        private string _activeTab = "";
 
         private POrigami.DockSpace? _space;
         private readonly Dictionary<long, OrigamiDockPanel> _panels = new();
@@ -36,110 +37,178 @@ namespace V12.Core.UI.Paper
         /// <summary>True when the panel set changed and the Origami tree was rebuilt.</summary>
         public bool Sync(IReadOnlyList<V12.Core.Rendering.UINode> panels, string activeTab = "")
         {
+            // Only the panel set rebuilds the tree. A tab request is applied to
+            // the live tree, so switching tabs never resets splitter positions
+            // the user dragged.
             var sig = string.Join("|", panels.Select(p =>
-                $"{p.Id}:{p.Text}:{p.DockSplit}:{p.SplitRatio:F3}:{(p.Floating ? 1 : 0)}")) + "|active:" + activeTab;
+                $"{p.Id}:{p.Text}:{p.DockSplit}:{p.SplitRatio:F3}:{(p.Floating ? 1 : 0)}"));
 
-            if (sig == _signature && _space != null) return false;
-            _signature = sig;
-
-            // Reuse per-panel adapters so Origami keeps tab/dock identity across rebuilds.
-            var adapters = new List<OrigamiDockPanel>(panels.Count);
-            foreach (var p in panels)
+            bool rebuilt = false;
+            if (sig != _signature || _space == null)
             {
-                if (!_panels.TryGetValue(p.Id, out var adapter))
+                // Keep whatever tab each leaf had open, so a structural rebuild
+                // (a panel added, a renamed document, a scale change) does not
+                // jump the user to the last tab.
+                var previousActive = ActivePanelIds(_space);
+
+                _signature = sig;
+                rebuilt = true;
+                _activeTab = "";
+
+                // Reuse per-panel adapters so Origami keeps tab/dock identity across rebuilds.
+                var adapters = new List<OrigamiDockPanel>(panels.Count);
+                foreach (var p in panels)
                 {
-                    adapter = new OrigamiDockPanel(_renderer, p.Id);
-                    _panels[p.Id] = adapter;
-                }
-                adapter.Configure(p.Text, p.Closable);
-                adapters.Add(adapter);
-            }
-
-            // Build the tree: tab joins accumulate into the current leaf; split joins nest.
-            POrigami.DockNode? root = null;
-            POrigami.DockNode? currentLeaf = null;
-            var leaves = new List<POrigami.DockNode>();
-
-            for (int i = 0; i < panels.Count; i++)
-            {
-                var panel = panels[i];
-                var adapter = adapters[i];
-
-                if (panel.Floating)
-                {
+                    if (!_panels.TryGetValue(p.Id, out var adapter))
+                    {
+                        adapter = new OrigamiDockPanel(_renderer, p.Id);
+                        _panels[p.Id] = adapter;
+                    }
+                    adapter.Configure(p.Text, p.Closable);
+                    // Panels are permanent editor surfaces; a close request must
+                    // not keep one hidden across a later layout rebuild.
                     adapter.IsOpen = true;
-                    _pendingFloating.Add((adapter, panel));
-                    continue;
+                    adapters.Add(adapter);
                 }
 
-                if (root == null)
+                // Build the tree: tab joins accumulate into the current leaf; split joins nest.
+                POrigami.DockNode? root = null;
+                POrigami.DockNode? currentLeaf = null;
+                var leaves = new List<POrigami.DockNode>();
+
+                for (int i = 0; i < panels.Count; i++)
                 {
-                    currentLeaf = POrigami.DockNode.Leaf(adapter);
-                    leaves.Add(currentLeaf);
-                    root = currentLeaf;
-                    continue;
+                    var panel = panels[i];
+                    var adapter = adapters[i];
+
+                    if (panel.Floating)
+                    {
+                        adapter.IsOpen = true;
+                        _pendingFloating.Add((adapter, panel));
+                        continue;
+                    }
+
+                    if (root == null)
+                    {
+                        currentLeaf = POrigami.DockNode.Leaf(adapter);
+                        leaves.Add(currentLeaf);
+                        root = currentLeaf;
+                        continue;
+                    }
+
+                    switch (panel.DockSplit)
+                    {
+                        case 1: // horizontal
+                        {
+                            var leaf = POrigami.DockNode.Leaf(adapter);
+                            leaves.Add(leaf);
+                            root = POrigami.DockNode.Split(
+                                POrigami.SplitDirection.Horizontal,
+                                Math.Clamp(panel.SplitRatio, 0.05f, 0.95f), root, leaf);
+                            currentLeaf = leaf;
+                            break;
+                        }
+                        case 2: // vertical
+                        {
+                            var leaf = POrigami.DockNode.Leaf(adapter);
+                            leaves.Add(leaf);
+                            root = POrigami.DockNode.Split(
+                                POrigami.SplitDirection.Vertical,
+                                Math.Clamp(panel.SplitRatio, 0.05f, 0.95f), root, leaf);
+                            currentLeaf = leaf;
+                            break;
+                        }
+                        default: // tab
+                        {
+                            currentLeaf ??= POrigami.DockNode.Leaf();
+                            currentLeaf.Tabs ??= new List<POrigami.DockPanel>();
+                            currentLeaf.Tabs.Add(adapter);
+                            currentLeaf.ActiveTabIndex = currentLeaf.Tabs.Count - 1;
+                            if (root == null) root = currentLeaf;
+                            break;
+                        }
+                    }
                 }
 
-                switch (panel.DockSplit)
+                _space = new POrigami.DockSpace(root ?? POrigami.DockNode.Leaf());
+
+                if (previousActive.Count > 0)
                 {
-                    case 1: // horizontal
+                    foreach (var leaf in leaves)
                     {
-                        var leaf = POrigami.DockNode.Leaf(adapter);
-                        leaves.Add(leaf);
-                        root = POrigami.DockNode.Split(
-                            POrigami.SplitDirection.Horizontal,
-                            Math.Clamp(panel.SplitRatio, 0.05f, 0.95f), root, leaf);
-                        currentLeaf = leaf;
-                        break;
-                    }
-                    case 2: // vertical
-                    {
-                        var leaf = POrigami.DockNode.Leaf(adapter);
-                        leaves.Add(leaf);
-                        root = POrigami.DockNode.Split(
-                            POrigami.SplitDirection.Vertical,
-                            Math.Clamp(panel.SplitRatio, 0.05f, 0.95f), root, leaf);
-                        currentLeaf = leaf;
-                        break;
-                    }
-                    default: // tab
-                    {
-                        currentLeaf ??= POrigami.DockNode.Leaf();
-                        currentLeaf.Tabs ??= new List<POrigami.DockPanel>();
-                        currentLeaf.Tabs.Add(adapter);
-                        currentLeaf.ActiveTabIndex = currentLeaf.Tabs.Count - 1;
-                        if (root == null) root = currentLeaf;
-                        break;
+                        if (leaf.Tabs == null) continue;
+                        for (int i = 0; i < leaf.Tabs.Count; i++)
+                        {
+                            if (leaf.Tabs[i] is not OrigamiDockPanel panel) continue;
+                            if (!previousActive.Contains(panel.ElementId)) continue;
+                            leaf.ActiveTabIndex = i;
+                            break;
+                        }
                     }
                 }
+
+                foreach (var (adapter, panel) in _pendingFloating)
+                {
+                    _space.FloatingWindows.Add(new POrigami.FloatingWindow(
+                        POrigami.DockNode.Leaf(adapter),
+                        new Prowl.Vector.Float2(panel.FloatingX, panel.FloatingY),
+                        new Prowl.Vector.Float2(panel.FloatingWidth, panel.FloatingHeight)));
+                }
+                _pendingFloating.Clear();
             }
 
-            if (!string.IsNullOrEmpty(activeTab))
+            if (!string.IsNullOrEmpty(activeTab) &&
+                (rebuilt || !string.Equals(activeTab, _activeTab, StringComparison.Ordinal)))
             {
-                foreach (var leaf in leaves)
-                {
-                    if (leaf.Tabs == null) continue;
-                    for (int i = 0; i < leaf.Tabs.Count; i++)
-                    {
-                        if (!string.Equals(leaf.Tabs[i].Title, activeTab, StringComparison.Ordinal)) continue;
-                        leaf.ActiveTabIndex = i;
-                        break;
-                    }
-                }
+                if (ActivateIn(_space!.Root, activeTab))
+                    _activeTab = activeTab;
             }
-
-            _space = new POrigami.DockSpace(root ?? POrigami.DockNode.Leaf());
-
-            foreach (var (adapter, panel) in _pendingFloating)
+            else if (string.IsNullOrEmpty(activeTab))
             {
-                _space.FloatingWindows.Add(new POrigami.FloatingWindow(
-                    POrigami.DockNode.Leaf(adapter),
-                    new Prowl.Vector.Float2(panel.FloatingX, panel.FloatingY),
-                    new Prowl.Vector.Float2(panel.FloatingWidth, panel.FloatingHeight)));
+                _activeTab = "";
             }
-            _pendingFloating.Clear();
 
-            return true;
+            return rebuilt;
+        }
+
+        private static bool ActivateIn(POrigami.DockNode node, string title)
+        {
+            if (node.Tabs != null)
+            {
+                for (int i = 0; i < node.Tabs.Count; i++)
+                {
+                    if (!string.Equals(node.Tabs[i].Title, title, StringComparison.Ordinal)) continue;
+                    node.ActiveTabIndex = i;
+                    return true;
+                }
+                return false;
+            }
+
+            return (node.ChildA != null && ActivateIn(node.ChildA, title))
+                || (node.ChildB != null && ActivateIn(node.ChildB, title));
+        }
+
+        private static HashSet<long> ActivePanelIds(POrigami.DockSpace? space)
+        {
+            var ids = new HashSet<long>();
+            if (space?.Root != null)
+                CollectActiveIds(space.Root, ids);
+            return ids;
+        }
+
+        private static void CollectActiveIds(POrigami.DockNode node, HashSet<long> ids)
+        {
+            if (node.Tabs != null)
+            {
+                if (node.Tabs.Count == 0) return;
+                int index = Math.Clamp(node.ActiveTabIndex, 0, node.Tabs.Count - 1);
+                if (node.Tabs[index] is OrigamiDockPanel panel)
+                    ids.Add(panel.ElementId);
+                return;
+            }
+
+            if (node.ChildA != null) CollectActiveIds(node.ChildA, ids);
+            if (node.ChildB != null) CollectActiveIds(node.ChildB, ids);
         }
 
         private readonly List<(OrigamiDockPanel Panel, V12.Core.Rendering.UINode Node)> _pendingFloating = new();
@@ -147,7 +216,13 @@ namespace V12.Core.UI.Paper
         public void Draw(Prowl.PaperUI.Paper paper, float x, float y, float w, float h)
             => _space?.Draw(paper, x, y, w, h);
 
-        public void Forget(long panelId) => _panels.Remove(panelId);
+        public void Forget(long panelId)
+        {
+            _panels.Remove(panelId);
+            // Editor panels are permanent. If a close slips through anyway, a
+            // rebuild puts the panel back rather than losing it for the session.
+            _signature = "";
+        }
     }
 
     /// <summary>
@@ -176,6 +251,11 @@ namespace V12.Core.UI.Paper
         }
 
         public override string Title => _title;
+
+        /// <summary>Origami reserves a right-hand header strip for custom controls
+        /// and draws the tab close glyph in it. The editor's panels are permanent,
+        /// so the strip is removed instead of offering a close that cannot be undone.</summary>
+        public override float HeaderWidth => 0f;
 
         public override void OnGUI(Prowl.PaperUI.Paper paper, float width, float height)
         {

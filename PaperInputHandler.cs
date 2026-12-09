@@ -29,6 +29,9 @@ public sealed class PaperInputHandler : IInputHandler
         if (evt is null)
             return;
 
+        // Hover, focus and caret state live in Paper. Only events that actually
+        // change Paper's input state need a UI step; raw gamepad axes are
+        // published every frame and must not invalidate the whole UI.
         switch (evt.Type)
         {
             // Consumption is decided from this Paper instance's own state, not
@@ -36,6 +39,7 @@ public sealed class PaperInputHandler : IInputHandler
             // the same frame without the screen layer swallowing its events.
             case InputEventType.PointerMove:
                 _paper.SetPointerState(PMouse.Unknown, evt.Pointer.X, evt.Pointer.Y, false, true);
+                global::V12.Core.GameRoot.Instance?.MarkUiDirty();
                 if (_paper.WantsCapturePointer)
                     evt.Handled = true;
                 break;
@@ -47,15 +51,27 @@ public sealed class PaperInputHandler : IInputHandler
                 {
                     var paperKey = MapKey(key);
                     if (paperKey != PKey.Unknown)
+                    {
                         _paper.SetKeyState(paperKey, down);
+                        global::V12.Core.GameRoot.Instance?.MarkUiDirty();
+                    }
                     if (_paper.WantsCaptureKeyboard || _paper.FocusedElementId != 0)
                         evt.Handled = true;
                 }
                 else
                 {
+                    // Gamepad buttons are published through the same event type
+                    // but are not pointer input; never feed them to Paper's
+                    // mouse state or invalidate the UI for them.
+                    if (evt.PadButton.HasValue)
+                        break;
+
                     var button = MapButton(evt.Button);
                     if (button != PMouse.Unknown)
+                    {
                         _paper.SetPointerState(button, evt.Pointer.X, evt.Pointer.Y, down, false);
+                        global::V12.Core.GameRoot.Instance?.MarkUiDirty();
+                    }
                     if (_paper.WantsCapturePointer)
                         evt.Handled = true;
                 }
@@ -65,6 +81,7 @@ public sealed class PaperInputHandler : IInputHandler
                 if (string.Equals(evt.Name, "ui_wheel", StringComparison.OrdinalIgnoreCase))
                 {
                     _paper.SetPointerWheel(evt.Value);
+                    global::V12.Core.GameRoot.Instance?.MarkUiDirty();
                     if (_paper.WantsCapturePointer)
                         evt.Handled = true;
                 }
@@ -75,6 +92,7 @@ public sealed class PaperInputHandler : IInputHandler
                 if (evt.Character != '\0')
                 {
                     _paper.AddInputCharacter(evt.Character.ToString());
+                    global::V12.Core.GameRoot.Instance?.MarkUiDirty();
                     if (_paper.WantsCaptureKeyboard || _paper.FocusedElementId != 0)
                         evt.Handled = true;
                 }
@@ -89,8 +107,11 @@ public sealed class PaperInputHandler : IInputHandler
         try
         {
             _input.UiCapturesPointer = _paper.WantsCapturePointer;
-            _input.UiCapturesKeyboard =
-                _paper.WantsCaptureKeyboard || _paper.FocusedElementId != 0;
+            // Keyboard capture means a text-style control is editing. A merely
+            // focused element (Paper focuses whatever was clicked, including the
+            // viewport) must not freeze shortcut/key processing for the rest of
+            // the session.
+            _input.UiCapturesKeyboard = _paper.WantsCaptureKeyboard;
         }
         catch
         {
@@ -116,6 +137,12 @@ public sealed class PaperInputHandler : IInputHandler
             string name = digit == 0 ? "Num0" : "Num" + digit;
             return Enum.TryParse<PKey>(name, true, out var num) ? num : PKey.Unknown;
         }
+
+        // Names are not identical across the two enums: the engine calls the
+        // editing key Back, Paper calls it Backspace. Without this a focused
+        // text field receives no Backspace at all.
+        if (key == InputKey.Back)
+            return PKey.Backspace;
 
         return Enum.TryParse<PKey>(key.ToString(), true, out var parsed)
             ? parsed

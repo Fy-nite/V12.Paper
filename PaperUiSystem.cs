@@ -14,17 +14,22 @@ public sealed class PaperUiSystem : IDisposable
     private readonly InputService _input;
     private readonly PaperCanvasRenderer _canvas;
     private readonly ProwlPaperRenderer _paper;
-    private readonly PaperInputHandler _inputHandler;
+    private PaperInputHandler _inputHandler;
     private bool _disposed;
 
-    public PaperUiSystem(InputService input, int width, int height)
+    public PaperUiSystem(InputService input, int width, int height, float dpi = 1f)
     {
         _input = input ?? throw new ArgumentNullException(nameof(input));
+        _dpi = Math.Clamp(dpi, 0.25f, 8f);
         PaperShaderAssets.EnsureRegistered();
 
+        width = Math.Max(1, width);
+        height = Math.Max(1, height);
+        _logicalWidth = width;
+        _logicalHeight = height;
         _canvas = new PaperCanvasRenderer();
-        _canvas.SetViewport(Math.Max(1, width), Math.Max(1, height));
-        _paper = new ProwlPaperRenderer(_canvas, Math.Max(1, width), Math.Max(1, height), 1f);
+        _canvas.SetViewport(Physical(width), Physical(height));
+        _paper = new ProwlPaperRenderer(_canvas, width, height, _dpi);
         _inputHandler = new PaperInputHandler(input, _paper.PaperInstance);
         _input.RegisterHandler(_inputHandler);
     }
@@ -33,6 +38,12 @@ public sealed class PaperUiSystem : IDisposable
     public ProwlPaperRenderer Paper => _paper;
     public PaperFrame LastFrame => _paper.LastPaperFrame;
 
+    private float _dpi = 1f;
+    private int _logicalWidth = 1;
+    private int _logicalHeight = 1;
+
+    private int Physical(int logical) => Math.Max(1, (int)MathF.Round(logical * _dpi));
+
     public void Apply(UIFrame frame)
     {
         ThrowIfDisposed();
@@ -40,10 +51,28 @@ public sealed class PaperUiSystem : IDisposable
         _paper.step();
     }
 
-    public void Resize(int width, int height)
+    public void Resize(int width, int height, float dpi = 1f)
     {
         ThrowIfDisposed();
-        _paper.Resize(Math.Max(1, width), Math.Max(1, height), 1f);
+        width = Math.Max(1, width);
+        height = Math.Max(1, height);
+        dpi = Math.Clamp(dpi, 0.25f, 8f);
+        if (width == _logicalWidth && height == _logicalHeight
+            && MathF.Abs(dpi - _dpi) < 0.001f)
+            return;
+
+        _logicalWidth = width;
+        _logicalHeight = height;
+        _dpi = dpi;
+
+        // Build a fresh Paper surface at the new size; the old one baked its
+        // layout dimensions at construction and would only stretch.
+        _paper.ResizeSurface(width, height, dpi);
+
+        // The input bridge holds the Paper instance it was built with.
+        _input.UnregisterHandler(_inputHandler);
+        _inputHandler = new PaperInputHandler(_input, _paper.PaperInstance);
+        _input.RegisterHandler(_inputHandler);
     }
 
     public void Dispose()
