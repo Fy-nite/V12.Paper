@@ -14,7 +14,8 @@ using PPaper = global::Prowl.PaperUI.Paper;
 
 namespace V12.Core.UI.Paper
 {
-    public sealed class ProwlPaperRenderer : IUIRenderer, V12.Core.UI.Paper.IUiTypography, ICodeEditorService
+    public sealed class ProwlPaperRenderer : IUIRenderer, V12.Core.UI.Paper.IUiTypography, ICodeEditorService,
+        V12.Core.UI.Paper.IDockPanelMetrics
     {
         public static bool UseProwlPaper { get; set; } = true;
 
@@ -99,6 +100,7 @@ namespace V12.Core.UI.Paper
         private HashSet<long> _activeViewportIds = new();
         private HashSet<long> _previousViewportIds = new();
         private readonly Dictionary<long, OrigamiDockHost> _dockHosts = new();
+        private readonly Dictionary<long, (float Width, float Height)> _dockPanelBodies = new();
         private readonly Dictionary<long, long> _fileDialogRequests = new();
         private readonly Dictionary<long, UINode> _pendingFileDialogs = new();
         private Dictionary<long, List<V12.Core.Rendering.UINode>> _byParent = new();
@@ -723,6 +725,12 @@ namespace V12.Core.UI.Paper
         /// <summary>Emit a dock panel's element children into the current Paper scope.</summary>
         internal void EmitDockPanelBody(OrigamiDockPanel panel, long elementId, float width, float height)
         {
+            // Tab pages size their own content (the mixer scales its strips to
+            // the dock height). Keep the last laid-out body size queryable so a
+            // page can read the live height instead of baking a fixed guess.
+            if (width > 0f && height > 0f)
+                _dockPanelBodies[elementId] = (width, height);
+
             using (_paper.Box($"dockbody#{elementId}", unchecked((int)(elementId & 0x7fffffff)), 0)
                        .LayoutType(global::Prowl.PaperUI.LayoutType.Column)
                        .Width(_paper.Stretch()).Height(_paper.Stretch()).Clip()
@@ -734,6 +742,20 @@ namespace V12.Core.UI.Paper
                 if (_byParent.TryGetValue(elementId, out var kids))
                     foreach (var c in kids) BuildNode(c, _byParent, 0);
             }
+        }
+
+        public bool TryGetPanelBodySize(long panelElementId, out float width, out float height)
+        {
+            if (_dockPanelBodies.TryGetValue(panelElementId, out var size))
+            {
+                width = size.Width;
+                height = size.Height;
+                return true;
+            }
+
+            width = 0f;
+            height = 0f;
+            return false;
         }
 
         internal void NotifyDockPanelClosed(long elementId)
@@ -800,10 +822,31 @@ namespace V12.Core.UI.Paper
             }
 
             _pendingFileDialogs[node.Id] = node;
+            // Origami resolves the start path with Path.GetFullPath, which
+            // throws on null/empty, and its own fallback is Desktop, which is
+            // empty on Android. Validate the path here and always hand it a
+            // directory that exists.
+            static bool Usable(string? path)
+                => !string.IsNullOrWhiteSpace(path)
+                   && System.IO.Directory.Exists(path);
+
+            string startPath = node.StartPath;
+            if (!Usable(startPath))
+                startPath = System.Environment.GetFolderPath(
+                    System.Environment.SpecialFolder.UserProfile);
+            if (!Usable(startPath))
+                startPath = System.AppContext.BaseDirectory;
+            if (!Usable(startPath))
+                startPath = System.IO.Directory.GetCurrentDirectory();
+            if (!Usable(startPath))
+                startPath = System.IO.Path.GetTempPath();
+            if (!Usable(startPath))
+                startPath = "/";
+
             global::Prowl.OrigamiUI.FileDialog.Open(
                 mode,
                 OnDone,
-                string.IsNullOrEmpty(node.StartPath) ? null : node.StartPath,
+                startPath,
                 node.Filters.Count > 0 ? node.Filters.ToArray() : null,
                 node.FilterLabels.Count > 0 ? node.FilterLabels.ToArray() : null,
                 MakeFileDialogConfig(node, inline: false));
@@ -1106,6 +1149,30 @@ namespace V12.Core.UI.Paper
                       .PaddingRight(ghostButton ? 2f : 4f)
                       .PaddingTop(topPad)
                       .PaddingBottom(buttonHeight > 0f ? 0f : 2f);
+
+                    // Extruded ("shadowblip") button: a hard, unblurred shadow
+                    // in a darkened tone of the face peeks out below the box as
+                    // the side wall, and while held the face sinks by the wall
+                    // height so the button reads as pressed-in. Opt-in via
+                    // ButtonComponent.ExtrusionDepth; default accent style only.
+                    // The click handler above is untouched, so an extruded
+                    // button clicks exactly like a flat one.
+                    bool extrudable = !flatButton && !selectedButton && !ghostButton;
+                    float extrusion = extrudable
+                        ? Math.Clamp(node.ExtrusionDepth, 0f, 24f) * _fontScale
+                        : 0f;
+                    if (extrusion > 0.01f)
+                    {
+                        bool held = PressedButtons.TryGetValue(node.Id, out bool isHeld) && isHeld;
+                        float press = _paper.AnimateFloat(
+                            held ? extrusion : 0f, 18f, $"btnpress{node.Id}", pid);
+                        var wall = new PVector.Color(
+                            buttonBg.R * 0.55f, buttonBg.G * 0.55f, buttonBg.B * 0.62f, 1f);
+                        el.BoxShadow(0f, extrusion - press, 0f, 0f, wall)
+                          .TranslateY(press)
+                          .OnPress(_ => PressedButtons[node.Id] = true)
+                          .OnRelease(_ => PressedButtons[node.Id] = false);
+                    }
                     if (node.FlexibleWidth > 0f) el.Width(_paper.Stretch());
                     if (node.FlexibleHeight > 0f) el.Height(_paper.Stretch());
                     try
@@ -1291,6 +1358,17 @@ namespace V12.Core.UI.Paper
                         .BorderWidth(node.BorderWidth)
                         .BorderColor(node.BorderWidth > 0f ? ParseColor(node.BorderColor, PPal.Border) : new PVector.Color(0f, 0f, 0f, 0f))
                         .OnClick(_ => node.OnClick?.Invoke());
+
+                    // Free drag, for panels that implement drag-and-drop
+                    // (hierarchy reparenting). Paper only reports a drag once
+                    // the pointer has moved past its own threshold, so a plain
+                    // click still lands as a click.
+                    if (node.OnDragStart != null)
+                        el.OnDragStart(e => node.OnDragStart(e.PointerPosition.X, e.PointerPosition.Y));
+                    if (node.OnDragging != null)
+                        el.OnDragging(e => node.OnDragging(e.PointerPosition.X, e.PointerPosition.Y));
+                    if (node.OnDragEnd != null)
+                        el.OnDragEnd(e => node.OnDragEnd(e.PointerPosition.X, e.PointerPosition.Y));
                     if (!string.IsNullOrEmpty(node.Anchor))
                     {
                         float aw = node.Width > 0 ? node.Width : _vpW;
@@ -1941,6 +2019,10 @@ namespace V12.Core.UI.Paper
 
         /// <summary>Value when a slider drag started, keyed by UI node id.</summary>
         private static readonly ConcurrentDictionary<long, float> SliderDragStart = new();
+
+        /// <summary>Buttons currently held down, keyed by UI node id. Drives the
+        /// extruded-button press sink (face translates down into its wall).</summary>
+        private static readonly ConcurrentDictionary<long, bool> PressedButtons = new();
 
         private static readonly ConcurrentDictionary<string, PVector.Color> ParsedColors =
             new(StringComparer.OrdinalIgnoreCase);

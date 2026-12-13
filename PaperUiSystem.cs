@@ -1,4 +1,5 @@
 using System;
+using V12.Core;
 using V12.Core.Input;
 using V12.Core.Rendering;
 using V12.Core.UI.Paper;
@@ -30,6 +31,7 @@ public sealed class PaperUiSystem : IDisposable
         _canvas = new PaperCanvasRenderer();
         _canvas.SetViewport(Physical(width), Physical(height));
         _paper = new ProwlPaperRenderer(_canvas, width, height, _dpi);
+        GameRoot.Instance?.Registry.RegisterOrReplace("IDockPanelMetrics", _paper);
         _inputHandler = new PaperInputHandler(input, _paper.PaperInstance);
         _input.RegisterHandler(_inputHandler);
     }
