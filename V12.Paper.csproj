@@ -27,6 +27,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Shaders\*.v12shader" />
+    <EmbeddedResource Include="Shaders\*.glsl" />
     <EmbeddedResource Include="Fonts\OpenSans-Regular.ttf" />
   </ItemGroup>
 

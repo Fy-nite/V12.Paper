@@ -1317,7 +1317,9 @@ namespace V12.Core.UI.Paper
                 }
                 case UIWidgetKind.HLayout:
                     el=_paper.Box(idStr,pid,0).LayoutType(global::Prowl.PaperUI.LayoutType.Row).Gap(node.Spacing)
-                        .JustifyContent(global::Prowl.PaperUI.LayoutJustification.Start);
+                        .JustifyContent(string.Equals(node.Anchor, "center", StringComparison.OrdinalIgnoreCase)
+                            ? global::Prowl.PaperUI.LayoutJustification.Center
+                            : global::Prowl.PaperUI.LayoutJustification.Start);
                     if (node.Padding > 0) el.Padding(node.Padding);
                     el.AlignItems(string.Equals(node.Anchor, "stretch", StringComparison.OrdinalIgnoreCase)
                         ? global::Prowl.PaperUI.LayoutAlignment.Stretch
@@ -1332,8 +1334,12 @@ namespace V12.Core.UI.Paper
                     break;
                 case UIWidgetKind.VLayout:
                     el=_paper.Box(idStr,pid,0).LayoutType(global::Prowl.PaperUI.LayoutType.Column).Gap(node.Spacing)
-                        .JustifyContent(global::Prowl.PaperUI.LayoutJustification.Start);
+                        .JustifyContent(string.Equals(node.Anchor, "center", StringComparison.OrdinalIgnoreCase)
+                            ? global::Prowl.PaperUI.LayoutJustification.Center
+                            : global::Prowl.PaperUI.LayoutJustification.Start);
                     if (node.Padding > 0) el.Padding(node.Padding);
+                    if (string.Equals(node.Anchor, "center", StringComparison.OrdinalIgnoreCase))
+                        el.AlignItems(global::Prowl.PaperUI.LayoutAlignment.Center);
                     if (node.PreferredWidth > 0f) el.Width(_paper.Pixels(node.PreferredWidth));
                     else if (node.FlexibleWidth > 0f) el.Width(_paper.Stretch());
                     else if (_screenCanvasId != 0 && node.ParentId == _screenCanvasId) el.Width(_paper.Auto);

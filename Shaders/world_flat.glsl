@@ -1,6 +1,3 @@
-shader_type spatial;
-render_mode unshaded, cull_disabled, depth_draw_never, depth_test_disabled, blend_premul_alpha;
-
 uniform vec4 scissorTransform = vec4(1.0, 0.0, 0.0, 1.0);
 uniform vec2 scissorTranslation = vec2(0.0, 0.0);
 uniform vec2 scissorExt = vec2(-1.0, -1.0);
@@ -20,10 +17,9 @@ uniform vec2 atlasTexelSize = vec2(0.0009765625, 0.0009765625);
 uniform float sdfPxRange = 4.0;
 uniform vec2 canvasSize = vec2(1280.0, 720.0);
 
-uniform sampler2D tex0 : filter_linear, repeat_disable;
-uniform sampler2D fontTex : filter_linear, repeat_disable;
+uniform sampler2D tex0;
+uniform sampler2D fontTex;
 
-varying vec2 vFragPos;
 varying vec2 vFragUV;
 varying vec4 vFragColor;
 
@@ -69,19 +65,20 @@ float sdf_screen_px_range(vec2 uv) {
     return max(min(range.x, range.y), 1.0);
 }
 
+vec3 srgb_to_linear(vec3 c) {
+    vec3 lo = c / 12.92;
+    vec3 hi = pow(max(c + 0.055, vec3(0.0)) / 1.055, vec3(2.4));
+    return mix(lo, hi, step(vec3(0.04045), c));
+}
+
 void vertex() {
-    vFragPos = vec2(VERTEX.x + canvasSize.x * 0.5, canvasSize.y * 0.5 - VERTEX.y);
-    vFragUV = UV;
+    vFragUV = TEXCOORD;
     vFragColor = COLOR;
 }
 
 void fragment() {
-    float mask = scissor_mask(vFragPos);
-
-    vec4 color = vFragColor;
-    if (brushType > 0) {
-        color = mix(brushColor1, brushColor2, vec4(brush_factor(vFragPos)));
-    }
+    vec4 color = brushType > 0 ? brushColor1 : vFragColor;
+    color.rgb = srgb_to_linear(color.rgb);
 
     vec4 outColor;
 
@@ -90,11 +87,9 @@ void fragment() {
         float sd = texture(fontTex, uv).r;
         float screenPxDistance = sdf_screen_px_range(uv) * (sd - 0.5);
         float coverage = clamp(screenPxDistance + 0.5, 0.0, 1.0);
-        outColor = color * coverage * mask;
+        outColor = color * coverage;
     } else {
-        float edgeAlpha = clamp(vFragUV.x, 0.0, 1.0);
-        vec4 fill = color * texture(tex0, apply_transform(textureTransform, textureTranslation, vFragPos));
-        outColor = fill * edgeAlpha * mask;
+        outColor = color;
     }
 
     ALBEDO = outColor.rgb;

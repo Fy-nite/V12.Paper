@@ -38,10 +38,11 @@ namespace V12.Core.UI.Paper
         public bool Sync(IReadOnlyList<V12.Core.Rendering.UINode> panels, string activeTab = "")
         {
             // Only the panel set rebuilds the tree. A tab request is applied to
-            // the live tree, so switching tabs never resets splitter positions
-            // the user dragged.
+            // the live tree, and a title change (e.g. the scene tab's file name
+            // or dirty star) is pushed into the existing adapter, so neither
+            // resets splitter positions the user dragged.
             var sig = string.Join("|", panels.Select(p =>
-                $"{p.Id}:{p.Text}:{p.DockSplit}:{p.SplitRatio:F3}:{(p.Floating ? 1 : 0)}"));
+                $"{p.Id}:{p.DockSplit}:{p.SplitRatio:F3}:{(p.Floating ? 1 : 0)}"));
 
             bool rebuilt = false;
             if (sig != _signature || _space == null)
@@ -155,6 +156,18 @@ namespace V12.Core.UI.Paper
                         new Prowl.Vector.Float2(panel.FloatingWidth, panel.FloatingHeight)));
                 }
                 _pendingFloating.Clear();
+            }
+            else
+            {
+                // Same panel set: keep the tree (and every split ratio), but
+                // refresh captions/closability in place so retitling a tab
+                // shows immediately without a rebuild.
+                foreach (var p in panels)
+                {
+                    if (!_panels.TryGetValue(p.Id, out var adapter)) continue;
+                    adapter.Configure(p.Text, p.Closable);
+                    adapter.IsOpen = true;
+                }
             }
 
             if (!string.IsNullOrEmpty(activeTab) &&

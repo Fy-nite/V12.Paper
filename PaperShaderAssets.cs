@@ -60,6 +60,21 @@ public static class PaperShaderAssets
 
         using var reader = new StreamReader(stream);
         string json = reader.ReadToEnd();
-        ShaderAssetRegistry.Instance.RegisterJson(uri, json);
+
+        // Manifests reference a sibling .glsl file (e.g. paper.v12shader ->
+        // paper.glsl) so the source keeps real file/LSP support; embedded
+        // resources resolve it the same way ShaderAssetLoader resolves files.
+        string glslResource = resourceName.EndsWith(".v12shader", StringComparison.OrdinalIgnoreCase)
+            ? resourceName.Substring(0, resourceName.Length - ".v12shader".Length) + ".glsl"
+            : resourceName + ".glsl";
+        using Stream? glslStream = assembly.GetManifestResourceStream(glslResource);
+        if (glslStream is null)
+            throw new InvalidOperationException(
+                $"Paper shader GLSL resource '{glslResource}' referenced by '{resourceName}' is missing from {assembly.GetName().Name}.");
+
+        using var glslReader = new StreamReader(glslStream);
+        string glslSource = glslReader.ReadToEnd();
+
+        ShaderAssetRegistry.Instance.RegisterJson(uri, json, glslSource);
     }
 }
